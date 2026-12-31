@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DataAdapter, TFolder } from 'obsidian';
+import { Platform, type DataAdapter, type TFolder } from 'obsidian';
 import type MeldEncrypt from '../../../src/main.ts';
 import FeatureWholeNoteEncrypt from '../../../src/features/feature-whole-note-encrypt/FeatureWholeNoteEncrypt.ts';
 import { FileDataHelper, JsonFileEncoding } from '../../../src/services/FileDataHelper.ts';
@@ -205,7 +205,7 @@ it('arms the Mac vault switch locally and clears any remembered password before 
 		},
 	};
 	const definition = feature.getSettingDefinitions(save)[0] as import('obsidian').SettingDefinitionRender;
-	Object.assign(feature, { touchID });
+	Object.assign(feature, { vaultUnlock: touchID });
 	let change!: (enabled: boolean) => void;
 	const control = { setValue: () => control, onChange: (fn: typeof change) => { change = fn; } };
 	const row = { addToggle: (fn: (toggle: typeof control) => void) => fn(control), setName: vi.fn() };
@@ -219,4 +219,19 @@ it('arms the Mac vault switch locally and clears any remembered password before 
 	change(false);
 	expect(touchID.vaultState).toBe('off');
 	expect(save).not.toHaveBeenCalled();
+});
+
+it('only shows Windows Hello on the Windows desktop', () => {
+	const feature = new FeatureWholeNoteEncrypt();
+	const original = { ...Platform };
+	try {
+		Object.assign(Platform, { isWin: true, isDesktop: true, isDesktopApp: true, isMacOS: false });
+		const setting = feature.getSettingDefinitions(vi.fn())[0] as import('obsidian').SettingDefinitionRender;
+		expect(setting.name).toBe('Windows Hello · 全库解锁');
+		expect((setting.visible as () => boolean)()).toBe(true);
+		Platform.isDesktopApp = false;
+		expect((setting.visible as () => boolean)()).toBe(false);
+	} finally {
+		Object.assign(Platform, original, { isWin: false });
+	}
 });

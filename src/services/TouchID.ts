@@ -31,6 +31,16 @@ async function run(request: object, signal: AbortSignal): Promise<unknown> {
 }
 
 export class TouchID {
+	readonly name = 'Touch ID';
+
+	bindVault(password: string, signal: AbortSignal) {
+		return this.bind(vaultBinding, password, signal);
+	}
+
+	unlockVault(signal: AbortSignal) {
+		return this.unlock(vaultBinding, signal);
+	}
+
 	constructor(private app: App, private vaultPath: string) {}
 
 	private bindings(): Record<string, unknown> {

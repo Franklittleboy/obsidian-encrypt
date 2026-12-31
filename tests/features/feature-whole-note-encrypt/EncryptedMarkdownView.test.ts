@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarkdownView, resolveSubpath } from 'obsidian';
 import { FileData, FileDataHelper, JsonFileEncoding } from '../../../src/services/FileDataHelper.ts';
-import { vaultBinding } from '../../../src/services/TouchID.ts';
 import { SessionPasswordService } from '../../../src/services/SessionPasswordService.ts';
 import PluginPasswordModal from '../../../src/PluginPasswordModal.ts';
 
@@ -498,13 +497,13 @@ describe('automatic locking of whole notes', () => {
 		const { view, app, file } = note();
 		const diary = note();
 		diary.file.path = 'Diary/2026-12-01.mdenc';
-		const touchID = {
-			has: () => false, vaultState: 'pending',
-			bind: vi.fn(async () => { touchID.vaultState = 'bound'; return true; }),
-			unlock: vi.fn(async () => 'pw'),
+		const vaultUnlock = {
+			name: 'Windows Hello', vaultState: 'pending',
+			bindVault: vi.fn(async () => { vaultUnlock.vaultState = 'bound'; return true; }),
+			unlockVault: vi.fn(async () => 'pw'),
 		};
-		Object.assign(view, { touchID });
-		Object.assign(diary.view, { touchID });
+		Object.assign(view, { vaultUnlock });
+		Object.assign(diary.view, { vaultUnlock });
 		SessionPasswordService.setLevel(SessionPasswordService.LevelVault);
 		SessionPasswordService.setActive(true);
 		SessionPasswordService.putByFile({ password: 'pw', hint: '' }, file);
@@ -514,17 +513,17 @@ describe('automatic locking of whole notes', () => {
 			.mockResolvedValueOnce({ password: 'wrong', hint: '' })
 			.mockResolvedValueOnce({ password: 'pw', hint: '' });
 		await view.onLoadFile(file);
-		expect(touchID.bind).toHaveBeenCalledOnce();
-		expect(touchID.bind).toHaveBeenCalledWith(vaultBinding, 'pw', expect.any(AbortSignal));
+		expect(vaultUnlock.bindVault).toHaveBeenCalledOnce();
+		expect(vaultUnlock.bindVault).toHaveBeenCalledWith('pw', expect.any(AbortSignal));
 		await diary.view.onLoadFile(diary.file);
 		expect(diary.view.getViewData()).toBe('diary');
-		expect(touchID.unlock).not.toHaveBeenCalled();
+		expect(vaultUnlock.unlockVault).not.toHaveBeenCalled();
 		SessionPasswordService.clear();
 		await diary.view.onLoadFile(diary.file);
-		expect(touchID.unlock).toHaveBeenCalledWith(vaultBinding, expect.any(AbortSignal));
+		expect(vaultUnlock.unlockVault).toHaveBeenCalledWith(expect.any(AbortSignal));
 		await view.onLoadFile(file);
 		expect(view.getViewData()).toBe('note');
-		expect(touchID.unlock).toHaveBeenCalledOnce();
+		expect(vaultUnlock.unlockVault).toHaveBeenCalledOnce();
 		expect(prompt).toHaveBeenCalledTimes(2);
 	});
 
@@ -532,7 +531,7 @@ describe('automatic locking of whole notes', () => {
 		const { view, app, file } = note();
 		app.vault.read.mockResolvedValue(JSON.stringify({ version: '2.0', hint: '', encodedData: 'cipher' }));
 		const unlock = vi.fn();
-		Object.assign(view, { touchID: { has: () => false, vaultState: 'bound', unlock } });
+		Object.assign(view, { vaultUnlock: { has: () => false, vaultState: 'bound', unlockVault: unlock } });
 		vi.spyOn(PluginPasswordModal.prototype, 'open2Async').mockResolvedValue(null);
 		try {
 			SessionPasswordService.setLevel(SessionPasswordService.LevelParentPath);

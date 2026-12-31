@@ -56,7 +56,7 @@ const manifest = JSON.parse(readFileSync(path, 'utf8'));
 if (manifest.id !== 'meld-encrypt') throw new Error('Unexpected upstream plugin ID');
 manifest.id = 'meld-encrypt-personal';
 manifest.name = 'Meld Encrypt (Personal)';
-manifest.description = 'Personal build with auto-lock and optional Mac Touch ID for whole encrypted notes. Disable Meld Encrypt before enabling this plugin.';
+manifest.description = 'Personal build with auto-lock and optional Touch ID or Windows Hello for whole encrypted notes. Disable Meld Encrypt before enabling this plugin.';
 writeFileSync(path, JSON.stringify(manifest, null, '\t') + '\n');
 NODE
   zip -q ../personal.zip meld-encrypt-personal/{main.js,styles.css,manifest.json}

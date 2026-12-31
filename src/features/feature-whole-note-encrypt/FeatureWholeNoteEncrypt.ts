@@ -9,6 +9,7 @@ import { PasswordAndHint, SessionPasswordService } from "../../services/SessionP
 import { FileDataHelper, JsonFileEncoding } from "../../services/FileDataHelper.ts";
 import { ENCRYPTED_FILE_EXTENSIONS, ENCRYPTED_FILE_EXTENSION_DEFAULT } from "../../services/Constants.ts";
 import { AutoLockService } from "../../services/AutoLockService.ts";
+import { WindowsHello } from "../../services/WindowsHello.ts";
 import { TouchID } from "../../services/TouchID.ts";
 
 function validMinutes(value: unknown): value is number {
@@ -23,7 +24,7 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 	private settings: IMeldEncryptPluginSettings;
 	private autoLock = new AutoLockService();
-	private touchID?: TouchID;
+	private vaultUnlock?: TouchID | WindowsHello;
 
 	async onload( plugin: MeldEncrypt, settings: IMeldEncryptPluginSettings ) {
 		this.settings = settings;
@@ -102,8 +103,10 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 
 		const vault = plugin.app.vault;
-		if (Platform.isDesktop && Platform.isDesktopApp && Platform.isMacOS && vault.adapter instanceof FileSystemAdapter) {
-			const touchID = this.touchID = new TouchID(plugin.app, vault.adapter.getBasePath());
+		if (Platform.isDesktop && Platform.isDesktopApp && Platform.isWin && vault.adapter instanceof FileSystemAdapter) {
+			this.vaultUnlock = new WindowsHello(plugin.app, vault.adapter.getBasePath());
+		} else if (Platform.isDesktop && Platform.isDesktopApp && Platform.isMacOS && vault.adapter instanceof FileSystemAdapter) {
+			const touchID = this.vaultUnlock = new TouchID(plugin.app, vault.adapter.getBasePath());
 			plugin.registerEvent(vault.on('rename', (_, oldPath) => { touchID.forget(oldPath); }));
 			plugin.registerEvent(vault.on('delete', file => { touchID.forget(file.path); }));
 		}
@@ -111,7 +114,8 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 		// register view
 		this.plugin.registerView( EncryptedMarkdownView.VIEW_TYPE, (leaf) => {
 			const view = new EncryptedMarkdownView(leaf);
-			view.touchID = this.touchID;
+			view.vaultUnlock = this.vaultUnlock;
+			if (this.vaultUnlock instanceof TouchID) view.touchID = this.vaultUnlock;
 			view.register(() => view.cancelTouchID());
 			view.autoLock = this.autoLock;
 			this.autoLock.track(view);
@@ -229,25 +233,27 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 		// Obsidian indexes these definitions before the feature loads. Read settings at render time.
 		return [
 			{
-				name: 'Touch ID · 全库解锁',
-				desc: '仅限这台 Mac。开启密码记忆并选择 Vault，下一次用密码打开加密笔记或解锁 Diary 时按指纹绑定。上锁前，同密码的笔记和日记共用一次解锁。关闭会移除全库绑定。',
-				visible: () => Platform.isDesktop && Platform.isDesktopApp && Platform.isMacOS,
+				name: Platform.isWin ? 'Windows Hello · 全库解锁' : 'Touch ID · 全库解锁',
+				desc: Platform.isWin
+					? '仅限这台电脑。选择 Vault，下一次用密码打开加密笔记或解锁 Diary 时完成 Windows Hello 验证。上锁前，同密码的笔记和日记共用一次解锁。关闭会移除本机全库绑定。'
+					: '仅限这台 Mac。开启密码记忆并选择 Vault，下一次用密码打开加密笔记或解锁 Diary 时按指纹绑定。上锁前，同密码的笔记和日记共用一次解锁。关闭会移除全库绑定。',
+				visible: () => Platform.isDesktop && Platform.isDesktopApp && (Platform.isMacOS || Platform.isWin),
 				render: row => {
-					const touchID = this.touchID;
-					if (!touchID) return;
+					const provider = this.vaultUnlock;
+					if (!provider) return;
 					const status = () => {
-						const state = touchID.vaultState;
-						row.setName('Touch ID · 全库解锁' + (state === 'off' ? '' : state === 'pending' ? '（待绑定）' : '（已绑定）'));
+						const state = provider.vaultState;
+						row.setName(provider.name + ' · 全库解锁' + (state === 'off' ? '' : state === 'pending' ? '（待绑定）' : '（已绑定）'));
 					};
 					status();
-					row.addToggle(toggle => toggle.setValue(touchID.vaultState !== 'off').onChange(enabled => {
+					row.addToggle(toggle => toggle.setValue(provider.vaultState !== 'off').onChange(enabled => {
 						if (enabled && !SessionPasswordService.usesVaultCache) {
 							new Notice('请先打开密码记忆，并将记忆范围设为全库。');
-						} else if (touchID.setVaultEnabled(enabled)) {
+						} else if (provider.setVaultEnabled(enabled)) {
 							SessionPasswordService.clear();
-							new Notice(enabled ? '下次用密码解锁整篇笔记或日记后，请按指纹完成绑定。' : '已移除本机全库指纹绑定。');
+							new Notice(enabled ? '下次用密码解锁整篇笔记或日记后，请按系统提示完成绑定。' : '已移除本机全库指纹绑定。');
 						}
-						toggle.setValue(touchID.vaultState !== 'off');
+						toggle.setValue(provider.vaultState !== 'off');
 						status();
 					}));
 				},

@@ -72,11 +72,11 @@ it('keeps vault enrollment local across restarts, separate from note bindings an
 	service().setVaultEnabled(false);
 	expect(await pending).toBe(false);
 	service().setVaultEnabled(true);
-	expect(await service().bind(vaultBinding, 'sample password', signal)).toBe(true);
+	expect(await service().bindVault('sample password', signal)).toBe(true);
 	await service().bind('note.mdenc', 'sample password', signal);
 	service().forget('note.mdenc');
 	expect(service().vaultState).toBe('bound');
-	expect(await service().unlock(vaultBinding, signal)).toBe('sample password');
+	expect(await service().unlockVault(signal)).toBe('sample password');
 	service().setVaultEnabled(false);
 	expect(service().vaultState).toBe('off');
 	expect(await service().unlock(vaultBinding, signal)).toBe('');
