@@ -493,6 +493,63 @@ describe('automatic locking of whole notes', () => {
 		return { view, retry, app, file };
 	}
 
+	it('requires explicit enrollment and confirmation when a shared password opened the note', async () => {
+		const { view, app, file } = note();
+		app.vault.read.mockResolvedValue(JsonFileEncoding.encode(await FileDataHelper.encrypt('pw', '', 'private')));
+		const bind = vi.fn().mockResolvedValue(true);
+		Object.assign(view, { touchID: { has: () => false, bind } });
+		SessionPasswordService.putByFile({ password: 'pw', hint: '' }, file);
+		await view.onLoadFile(file);
+		let click!: () => Promise<void>;
+		const item = { setIcon: () => item, setTitle: () => item, onClick: (fn: typeof click) => { click = fn; } };
+		view.addTouchIDMenuItem({ addItem: (add: (item: unknown) => void) => add(item) } as any);
+		expect(bind).not.toHaveBeenCalled();
+		vi.spyOn(PluginPasswordModal.prototype, 'open2Async')
+			.mockResolvedValueOnce({ password: 'wrong', hint: '' })
+			.mockResolvedValueOnce({ password: 'pw', hint: '' });
+		await click();
+		expect(bind).not.toHaveBeenCalled();
+		await click();
+		expect(bind).toHaveBeenCalledWith(file.path, 'pw', expect.any(AbortSignal));
+		expect((await SessionPasswordService.getByFile(file)).password).toBe('');
+	});
+
+	it.each(['pw', '', 'obsolete'])('uses Touch ID before a blank password prompt and skips shared passwords (%s)', async result => {
+		const { view, app, file } = note();
+		app.vault.read.mockResolvedValue(JsonFileEncoding.encode(await FileDataHelper.encrypt('pw', 'hint', 'private')));
+		const forget = vi.fn();
+		Object.assign(view, {
+			touchID: { has: () => true, unlock: async () => result, forget },
+			autoLock: { requiresPassword: true, unlocked: vi.fn() },
+		});
+		const cacheRead = vi.spyOn(SessionPasswordService, 'getByFile');
+		const cacheWrite = vi.spyOn(SessionPasswordService, 'putByFile');
+		const prompt = vi.spyOn(PluginPasswordModal.prototype, 'open2Async').mockResolvedValue({ password: 'pw', hint: 'hint' });
+		await view.onLoadFile(file);
+		expect(view.getViewData()).toBe('private');
+		expect(cacheRead).not.toHaveBeenCalled();
+		expect(cacheWrite).not.toHaveBeenCalled();
+		expect(prompt).toHaveBeenCalledTimes(result === 'pw' ? 0 : 1);
+		expect(forget).toHaveBeenCalledTimes(result === 'obsolete' ? 1 : 0);
+	});
+
+	it('aborts Touch ID on lock and ignores a late authentication result', async () => {
+		const { view, app, file } = note();
+		app.vault.read.mockResolvedValue(JSON.stringify({ version: '2.0', hint: '', encodedData: 'cipher' }));
+		let resolve!: (value: string) => void;
+		const unlock = vi.fn((_path: string, _signal: AbortSignal) => new Promise<string>(done => { resolve = done; }));
+		Object.assign(view, { touchID: { has: () => true, unlock } });
+		const decrypt = vi.spyOn(FileDataHelper, 'decrypt');
+		const loading = view.onLoadFile(file);
+		await vi.waitFor(() => expect(unlock).toHaveBeenCalled());
+		view.autoLockAndClose();
+		expect(unlock.mock.calls[0][1].aborted).toBe(true);
+		resolve('pw');
+		await loading;
+		expect(decrypt).not.toHaveBeenCalled();
+		expect(view.passwordAndHint).toBeNull();
+	});
+
 	it('conceals immediately and flushes edits made during an existing write exactly once', async () => {
 		const { view, file } = note();
 		view.passwordAndHint = { password: 'pw', hint: '' };

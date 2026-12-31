@@ -1,15 +1,20 @@
-import { MarkdownView, Notice, TFile, ViewStateResult, resolveSubpath } from "obsidian";
+import { MarkdownView, Menu, Notice, TFile, ViewStateResult, resolveSubpath } from "obsidian";
 import { FileData, FileDataHelper, JsonFileEncoding } from "../../services/FileDataHelper.ts";
 import { PasswordAndHint, SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import PluginPasswordModal from "../../PluginPasswordModal.ts";
 import { ENCRYPTED_FILE_EXTENSIONS } from "../../services/Constants.ts";
 import { getDecryptedMarkdownMetadata } from "../../services/DecryptedMarkdownMetadata.ts";
 import type { AutoLockService } from "../../services/AutoLockService.ts";
+import type { TouchID } from "../../services/TouchID.ts";
 
 export class EncryptedMarkdownView extends MarkdownView {
 
 	static VIEW_TYPE = 'meld-encrypted-view';
 	autoLock?: AutoLockService;
+	touchID?: TouchID;
+	private touchRequest?: AbortController;
+	private enteredPassword = false;
+	private cachePassword = true;
 	private autoLocked = false;
 	private passwordModal?: PluginPasswordModal;
 
@@ -44,6 +49,13 @@ export class EncryptedMarkdownView extends MarkdownView {
 		await super.onOpen();
 
 		// add view actions
+		if (this.touchID) {
+			this.addAction('fingerprint', 'Manage Touch ID for this note', event => {
+				const menu = new Menu();
+				this.addTouchIDMenuItem(menu);
+				menu.showAtMouseEvent(event);
+			});
+		}
 		this.addAction(
 			'key-round',
 			'Change password',
@@ -55,6 +67,57 @@ export class EncryptedMarkdownView extends MarkdownView {
 			'Lock & Close',
 			() => { this.lockAndClose(); },
 		)
+	}
+
+	cancelTouchID() {
+		this.touchRequest?.abort();
+		this.touchRequest = undefined;
+	}
+
+	addTouchIDMenuItem(menu: Menu) {
+		const file = this.file;
+		const touchID = this.touchID;
+		if (!touchID || !file || this.autoLocked || !this.isSavingEnabled || !this.passwordAndHint) return;
+		const path = file.path;
+		const bound = touchID.has(path);
+		menu.addItem(item => item.setIcon('fingerprint')
+			.setTitle(bound ? 'Remove Touch ID for this note on this Mac' : 'Enable Touch ID for this note on this Mac')
+			.onClick(() => this.manageTouchID(file, path, bound)));
+	}
+
+	private async manageTouchID(file: TFile, path: string, bound: boolean) {
+		const touchID = this.touchID;
+		if (!touchID || this.file !== file || file.path !== path || this.autoLocked || !this.isSavingEnabled
+			|| this.isChangingPassword || this.touchRequest || !this.passwordAndHint) return;
+		if (bound) {
+			if (touchID.forget(path)) new Notice('Touch ID removed for this note');
+			return;
+		}
+		const request = this.touchRequest = new AbortController();
+		try {
+			// A shared password or external provider may have opened the note automatically.
+			if (!this.enteredPassword) {
+				this.passwordModal = new PluginPasswordModal(this.app, 'Confirm note password for Touch ID',
+					false, false, { password: '', hint: this.passwordAndHint.hint });
+				const input = await this.passwordModal.open2Async();
+				this.passwordModal = undefined;
+				if (!input || request.signal.aborted) return;
+				if (input.password !== this.passwordAndHint.password) {
+					new Notice('Incorrect note password');
+					return;
+				}
+			}
+			const success = await touchID.bind(path, this.passwordAndHint.password, request.signal);
+			if (request.signal.aborted) return;
+			if (success) {
+				this.cachePassword = false;
+				SessionPasswordService.clearForFile(file);
+			}
+			new Notice(success ? 'Touch ID enabled on this Mac. Keep your original password.'
+				: 'Touch ID cancelled or unavailable. Check Touch ID and Xcode Command Line Tools.');
+		} finally {
+			if (this.touchRequest === request) this.touchRequest = undefined;
+		}
 	}
 
 	override setEphemeralState(state: unknown): void {
@@ -82,6 +145,8 @@ export class EncryptedMarkdownView extends MarkdownView {
 
 	override async onLoadFile(file: TFile): Promise<void> {
 		if (this.autoLocked) return;
+		this.cancelTouchID();
+		this.enteredPassword = false;
 		this.isUnlocking = true;
 		this.pendingNavigation = null;
 		// Invalidate decrypts started for the previously loaded file.
@@ -107,11 +172,19 @@ export class EncryptedMarkdownView extends MarkdownView {
 			const bypassProvider = this.autoLock?.enabled && (
 				level === SessionPasswordService.LevelKeychain || level === SessionPasswordService.LevelExternalFile
 			);
-			const cachedPasswordAndHint = bypassProvider || this.autoLock?.requiresPassword
+			const bound = this.touchID?.has(file.path);
+			const cachedPasswordAndHint = bound || bypassProvider || this.autoLock?.requiresPassword
 				? SessionPasswordService.blankPasswordAndHint
 				: await SessionPasswordService.getByFile( file );
 			if (!isCurrentRequest()) return;
 			let passwordAndHint: PasswordAndHint | null = { ...cachedPasswordAndHint, hint: encryptedData.hint };
+			if (bound && this.touchID) {
+				const auth = this.touchRequest = new AbortController();
+				passwordAndHint.password = await this.touchID.unlock(file.path, auth.signal);
+				if (!isCurrentRequest()) return;
+				if (auth.signal.aborted) passwordAndHint.password = '';
+				this.touchRequest = undefined;
+			}
 
 			// try to decrypt the file content
 			let decryptedText: string|null = null;
@@ -120,6 +193,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 				decryptedText = await FileDataHelper.decrypt( encryptedData, passwordAndHint.password );
 				if (!isCurrentRequest()) return;
 			}
+			const staleBinding = bound && passwordAndHint.password.length > 0 && decryptedText == null;
 			while( decryptedText == null ){
 				// prompt for password
 				this.passwordModal = new PluginPasswordModal(
@@ -143,6 +217,8 @@ export class EncryptedMarkdownView extends MarkdownView {
 				if (!isCurrentRequest()) return;
 				if ( decryptedText == null ) {
 					new Notice('Decryption failed');
+				} else {
+					this.enteredPassword = true;
 				}
 			}
 
@@ -151,7 +227,9 @@ export class EncryptedMarkdownView extends MarkdownView {
 			if (!isCurrentRequest()) return;
 			this.encryptedData = encryptedData;
 			this.passwordAndHint = passwordAndHint;
-			SessionPasswordService.putByFile( passwordAndHint, file );
+			if (staleBinding && this.touchID?.forget(file.path)) new Notice('Touch ID removed because the note password changed.');
+			this.cachePassword = !bound;
+			if (this.cachePassword) SessionPasswordService.putByFile( passwordAndHint, file );
 
 			this.setUnencryptedViewData( decryptedText, true );
 			
@@ -198,6 +276,8 @@ export class EncryptedMarkdownView extends MarkdownView {
 	}
 
 	override async onUnloadFile(file: TFile): Promise<void> {
+		this.cancelTouchID();
+		if (this.isUnlocking) ++this.viewDataRequest;
 		this.pendingNavigation = null;
 		
 		if ( this.passwordAndHint == null || this.encryptedData == null ) {
@@ -216,12 +296,13 @@ export class EncryptedMarkdownView extends MarkdownView {
 	}
 	
 	override async onRename(file: TFile): Promise<void> {
+		this.cancelTouchID();
 		//console.debug('onRename', { newfile: file, oldfile:this.file});
 		if (this.origFile){
 			SessionPasswordService.clearForFile( this.origFile );
 		}
 
-		if (!this.autoLocked && this.passwordAndHint!=null){
+		if (!this.autoLocked && this.passwordAndHint!=null && this.cachePassword){
 			SessionPasswordService.putByFile( this.passwordAndHint, file );
 		}
 		await super.onRename(file);    
@@ -419,7 +500,13 @@ export class EncryptedMarkdownView extends MarkdownView {
 			if (newPasswordAndHint){
 				// Commit before releasing the save lock so subsequent saves use the new key.
 				this.passwordAndHint = newPasswordAndHint;
-				if (!this.autoLocked) SessionPasswordService.putByFile(newPasswordAndHint, file);
+				this.enteredPassword = true;
+				this.cachePassword = !this.touchID?.has(file.path);
+				if (!this.cachePassword) {
+					this.touchID?.forget(file.path);
+					SessionPasswordService.clearForFile(file);
+					new Notice('Touch ID removed. Bind again to use the new password.');
+				} else if (!this.autoLocked) SessionPasswordService.putByFile(newPasswordAndHint, file);
 			}
 			this.dataWasChangedSinceLastSave = this.getUnencryptedViewData() !== unencryptedDataToSave;
 
@@ -434,6 +521,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 	autoLockAndClose() {
 		if (this.autoLocked) return;
 		this.autoLocked = true;
+		this.cancelTouchID();
 		this.contentEl.inert = true;
 		this.contentEl.hide();
 		++this.viewDataRequest;
@@ -469,6 +557,11 @@ export class EncryptedMarkdownView extends MarkdownView {
 
 	lockAndClose() {
 		if (this.autoLocked) return;
+		this.cancelTouchID();
+		if (this.isUnlocking) {
+			++this.viewDataRequest;
+			this.passwordModal?.close();
+		}
 		this.detachSafely();
 		if ( this.file != null ){
 			SessionPasswordService.clearForFile( this.file );
@@ -476,7 +569,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 	}
 
 	async changePassword(): Promise<void> {
-		if (this.isChangingPassword || this.autoLocked) return;
+		if (this.isChangingPassword || this.autoLocked || this.touchRequest) return;
 		if (this.file == null){
 			console.debug('Unable to change password beacuse there is no file loaded in the view yet');
 			return;
@@ -490,7 +583,7 @@ export class EncryptedMarkdownView extends MarkdownView {
 				`Change password for "${file.basename}"`,
 				true,
 				true,
-				await SessionPasswordService.getByFile( file ),
+				this.touchID?.has(file.path) ? null : await SessionPasswordService.getByFile( file ),
 				SessionPasswordService.getLevel() === SessionPasswordService.LevelKeychain
 					? SessionPasswordService.keychainPasswordChangeExplanation : undefined
 			);

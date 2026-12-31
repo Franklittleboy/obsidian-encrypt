@@ -84,6 +84,18 @@ describe('encrypted note password changes', () => {
 		expect(Notice).not.toHaveBeenCalledWith('Password changed');
 	}
 
+	it('removes the old Touch ID binding only after a successful password change', async () => {
+		const forget = vi.fn(() => true);
+		Object.assign(view, { touchID: { has: () => true, forget } });
+		vi.spyOn(MarkdownView.prototype, 'save').mockRejectedValueOnce(new Error('disk full'));
+		await view.changePassword();
+		expect(forget).not.toHaveBeenCalled();
+		await view.changePassword();
+		expect(forget).toHaveBeenCalledWith(file.path);
+		expect(view.passwordAndHint).toEqual(newPassword);
+		expect((await SessionPasswordService.getByFile(file)).password).toBe('');
+	});
+
 	it('rewrites unchanged content with the new password and hint', async () => {
 		await view.changePassword();
 

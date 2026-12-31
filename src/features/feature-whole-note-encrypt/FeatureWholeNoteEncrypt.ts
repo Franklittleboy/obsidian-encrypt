@@ -2,13 +2,14 @@ import type { IMeldEncryptPluginSettings } from "../../settings/MeldEncryptPlugi
 import MeldEncrypt from "../../main.ts";
 import { IMeldEncryptPluginFeature } from "../IMeldEncryptPluginFeature.ts";
 import { EncryptedMarkdownView } from "./EncryptedMarkdownView.ts";
-import { MarkdownView, Notice, TFolder, normalizePath, TFile } from "obsidian";
+import { FileSystemAdapter, MarkdownView, Notice, Platform, TFolder, normalizePath, TFile } from "obsidian";
 import type { Menu } from 'obsidian';
 import PluginPasswordModal from "../../PluginPasswordModal.ts";
 import { PasswordAndHint, SessionPasswordService } from "../../services/SessionPasswordService.ts";
 import { FileDataHelper, JsonFileEncoding } from "../../services/FileDataHelper.ts";
 import { ENCRYPTED_FILE_EXTENSIONS, ENCRYPTED_FILE_EXTENSION_DEFAULT } from "../../services/Constants.ts";
 import { AutoLockService } from "../../services/AutoLockService.ts";
+import { TouchID } from "../../services/TouchID.ts";
 
 function validMinutes(value: unknown): value is number {
 	return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 1440;
@@ -99,9 +100,19 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 		}))
 
 
+		const vault = plugin.app.vault;
+		let touchID: TouchID | undefined;
+		if (Platform.isDesktop && Platform.isDesktopApp && Platform.isMacOS && vault.adapter instanceof FileSystemAdapter) {
+			touchID = new TouchID(plugin.app, vault.adapter.getBasePath());
+			plugin.registerEvent(vault.on('rename', (_, oldPath) => { touchID?.forget(oldPath); }));
+			plugin.registerEvent(vault.on('delete', file => { touchID?.forget(file.path); }));
+		}
+
 		// register view
 		this.plugin.registerView( EncryptedMarkdownView.VIEW_TYPE, (leaf) => {
 			const view = new EncryptedMarkdownView(leaf);
+			view.touchID = touchID;
+			view.register(() => view.cancelTouchID());
 			view.autoLock = this.autoLock;
 			this.autoLock.track(view);
 			return view;
@@ -156,6 +167,7 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 	}
 
 	private addEncryptedNoteMenuItems(menu: Menu, view: EncryptedMarkdownView): void {
+		view.addTouchIDMenuItem(menu);
 		menu.addItem(item => {
 			item
 				.setTitle('Change password')

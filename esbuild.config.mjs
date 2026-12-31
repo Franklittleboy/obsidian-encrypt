@@ -31,6 +31,7 @@ const ctx = await esbuild.context({
 		js: banner,
 	},
 	entryPoints: ['src/main.ts'],
+	loader: { ".swift": "text" },
 	bundle: true,
 	external: [
 		'obsidian',
