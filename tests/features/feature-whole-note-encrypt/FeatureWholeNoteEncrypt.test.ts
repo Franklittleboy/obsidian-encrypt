@@ -170,7 +170,8 @@ it('indexes auto-lock before loading settings and persists only valid minutes', 
 	const feature = new FeatureWholeNoteEncrypt();
 	const save = vi.fn(async () => {});
 	const definitions = feature.getSettingDefinitions(save) as import('obsidian').SettingDefinitionRender[];
-	expect(definitions.map(row => row.name)).toEqual(['Auto-lock encrypted notes', 'Auto-lock timeout']);
+	expect(definitions.map(row => row.name)).toEqual(['Touch ID · 全库解锁', 'Auto-lock encrypted notes', 'Auto-lock timeout']);
+	expect((definitions[0].visible as () => boolean)()).toBe(false);
 	const options = { autoLock: false, autoLockMinutes: 5 };
 	Object.assign(feature, { settings: { featureWholeNoteEncrypt: options } });
 	let value = '';
@@ -179,7 +180,7 @@ it('indexes auto-lock before loading settings and persists only valid minutes', 
 		getValue: () => value,
 		setValue: (next: string) => { value = next; },
 	};
-	definitions[1].render({ addText: (fn: (text: typeof control) => void) => fn(control) } as any, {} as never);
+	definitions[2].render({ addText: (fn: (text: typeof control) => void) => fn(control) } as any, {} as never);
 	expect(value).toBe('5');
 	for (const invalid of ['', '0', '-1', '1.2', 'invalid', '1441']) {
 		value = invalid;
@@ -191,4 +192,31 @@ it('indexes auto-lock before loading settings and persists only valid minutes', 
 	control.inputEl.dispatchEvent(new Event('change'));
 	expect(options.autoLockMinutes).toBe(12);
 	expect(save).toHaveBeenCalledOnce();
+});
+
+it('arms the Mac vault switch locally and clears any remembered password before setup', () => {
+	const feature = new FeatureWholeNoteEncrypt();
+	const save = vi.fn();
+	const touchID = {
+		vaultState: 'off',
+		setVaultEnabled: (enabled: boolean) => {
+			touchID.vaultState = enabled ? 'pending' : 'off';
+			return true;
+		},
+	};
+	const definition = feature.getSettingDefinitions(save)[0] as import('obsidian').SettingDefinitionRender;
+	Object.assign(feature, { touchID });
+	let change!: (enabled: boolean) => void;
+	const control = { setValue: () => control, onChange: (fn: typeof change) => { change = fn; } };
+	const row = { addToggle: (fn: (toggle: typeof control) => void) => fn(control), setName: vi.fn() };
+	definition.render(row as any, {} as never);
+	SessionPasswordService.setLevel(SessionPasswordService.LevelVault);
+	SessionPasswordService.setActive(true);
+	SessionPasswordService.putByPath({ password: 'cached', hint: '' }, 'note.mdenc');
+	change(true);
+	expect(touchID.vaultState).toBe('pending');
+	expect(SessionPasswordService.getByPath('note.mdenc').password).toBe('');
+	change(false);
+	expect(touchID.vaultState).toBe('off');
+	expect(save).not.toHaveBeenCalled();
 });

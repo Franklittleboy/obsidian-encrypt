@@ -1,4 +1,5 @@
 import { Platform } from 'obsidian';
+import { SessionPasswordService } from './SessionPasswordService.ts';
 import type { EncryptedMarkdownView } from '../features/feature-whole-note-encrypt/EncryptedMarkdownView.ts';
 
 interface PowerMonitor {
@@ -100,8 +101,14 @@ export class AutoLockService {
 
 	private lock = () => {
 		if (!this.enabled) return;
-		window.clearTimeout(this.timer);
-		this.requiresPassword = true;
-		for (const view of [...this.views]) view.autoLockAndClose();
+		this.lockAll();
 	};
+
+	lockAll() {
+		window.clearTimeout(this.timer);
+		this.requiresPassword = this.enabled;
+		// Diary may be showing previews without a file editor to clear the cache.
+		SessionPasswordService.clear();
+		for (const view of [...this.views]) view.autoLockAndClose();
+	}
 }

@@ -23,6 +23,7 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 	private settings: IMeldEncryptPluginSettings;
 	private autoLock = new AutoLockService();
+	private touchID?: TouchID;
 
 	async onload( plugin: MeldEncrypt, settings: IMeldEncryptPluginSettings ) {
 		this.settings = settings;
@@ -36,8 +37,8 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 			await this.processCreateNewEncryptedNoteCommand( this.getDefaultFileFolder() );
 		});
 
-		this.plugin.addRibbonIcon( 'book-lock', 'Lock and close all open encrypted notes', async (ev)=>{
-			await this.processLockAndCloseAllEncryptedNotesCommand();
+		this.plugin.addRibbonIcon( 'book-lock', 'Lock and close all open encrypted notes', ()=>{
+			this.autoLock.lockAll();
 		});
 
 		this.plugin.addCommand({
@@ -51,7 +52,7 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 			id: 'close-and-forget',
 			name: 'Lock and close all open encrypted notes',
 			icon: 'book-lock',
-			callback: async () => { await this.processLockAndCloseAllEncryptedNotesCommand(); },
+			callback: () => this.autoLock.lockAll(),
 		});
 		
 		this.plugin.registerEvent(
@@ -101,17 +102,16 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 
 
 		const vault = plugin.app.vault;
-		let touchID: TouchID | undefined;
 		if (Platform.isDesktop && Platform.isDesktopApp && Platform.isMacOS && vault.adapter instanceof FileSystemAdapter) {
-			touchID = new TouchID(plugin.app, vault.adapter.getBasePath());
-			plugin.registerEvent(vault.on('rename', (_, oldPath) => { touchID?.forget(oldPath); }));
-			plugin.registerEvent(vault.on('delete', file => { touchID?.forget(file.path); }));
+			const touchID = this.touchID = new TouchID(plugin.app, vault.adapter.getBasePath());
+			plugin.registerEvent(vault.on('rename', (_, oldPath) => { touchID.forget(oldPath); }));
+			plugin.registerEvent(vault.on('delete', file => { touchID.forget(file.path); }));
 		}
 
 		// register view
 		this.plugin.registerView( EncryptedMarkdownView.VIEW_TYPE, (leaf) => {
 			const view = new EncryptedMarkdownView(leaf);
-			view.touchID = touchID;
+			view.touchID = this.touchID;
 			view.register(() => view.cancelTouchID());
 			view.autoLock = this.autoLock;
 			this.autoLock.track(view);
@@ -182,16 +182,6 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 		});
 	}
 
-	private async processLockAndCloseAllEncryptedNotesCommand(): Promise<void> {
-		// loop through all open leaves
-		const leaves = this.plugin.app.workspace.getLeavesOfType( EncryptedMarkdownView.VIEW_TYPE );
-		for ( const leaf of leaves ) {
-			if ( leaf.view instanceof EncryptedMarkdownView ){
-				leaf.view.lockAndClose();
-			}
-		}
-	}
-
 	private getDefaultFileFolder() : TFolder {
 		const activeFile = this.plugin.app.workspace.getActiveFile();
 
@@ -238,6 +228,30 @@ export default class FeatureWholeNoteEncryptV2 implements IMeldEncryptPluginFeat
 	getSettingDefinitions(save: () => Promise<void>): import("obsidian").SettingDefinitionItem[] {
 		// Obsidian indexes these definitions before the feature loads. Read settings at render time.
 		return [
+			{
+				name: 'Touch ID · 全库解锁',
+				desc: '仅限这台 Mac。开启密码记忆并选择 Vault，下一次用密码打开加密笔记或解锁 Diary 时按指纹绑定。上锁前，同密码的笔记和日记共用一次解锁。关闭会移除全库绑定。',
+				visible: () => Platform.isDesktop && Platform.isDesktopApp && Platform.isMacOS,
+				render: row => {
+					const touchID = this.touchID;
+					if (!touchID) return;
+					const status = () => {
+						const state = touchID.vaultState;
+						row.setName('Touch ID · 全库解锁' + (state === 'off' ? '' : state === 'pending' ? '（待绑定）' : '（已绑定）'));
+					};
+					status();
+					row.addToggle(toggle => toggle.setValue(touchID.vaultState !== 'off').onChange(enabled => {
+						if (enabled && !SessionPasswordService.usesVaultCache) {
+							new Notice('请先打开密码记忆，并将记忆范围设为全库。');
+						} else if (touchID.setVaultEnabled(enabled)) {
+							SessionPasswordService.clear();
+							new Notice(enabled ? '下次用密码解锁整篇笔记或日记后，请按指纹完成绑定。' : '已移除本机全库指纹绑定。');
+						}
+						toggle.setValue(touchID.vaultState !== 'off');
+						status();
+					}));
+				},
+			},
 			{
 				name: 'Auto-lock encrypted notes',
 				desc: 'Lock all open encrypted notes after inactivity or a detected screen lock (supported desktops only). Keychain and external file passwords will not open notes automatically.',

@@ -2,6 +2,8 @@ import { type App, Notice, Platform } from 'obsidian';
 import source from './TouchID.swift?raw';
 
 const storageKey = 'meld-encrypt-personal:touch-id:v1';
+// A NUL cannot occur in a real file or folder name.
+export const vaultBinding = '\0vault';
 type Binding = { deviceKey: string; peer: string; sealed: string };
 
 function isBinding(value: unknown): value is Binding {
@@ -36,6 +38,24 @@ export class TouchID {
 		return data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : {};
 	}
 
+	get vaultState(): 'off' | 'pending' | 'bound' {
+		const value = this.bindings()[vaultBinding];
+		return isBinding(value) ? 'bound' : value === 'pending' ? 'pending' : 'off';
+	}
+
+	setVaultEnabled(enabled: boolean) {
+		if (!enabled) return this.forget(vaultBinding);
+		try {
+			if (this.vaultState === 'off') {
+				this.app.saveLocalStorage(storageKey, { ...this.bindings(), [vaultBinding]: 'pending' });
+			}
+			return true;
+		} catch {
+			new Notice('无法保存本机指纹设置，请检查本地存储。');
+			return false;
+		}
+	}
+
 	has(path: string) {
 		try {
 			return Object.prototype.hasOwnProperty.call(this.bindings(), path);
@@ -49,6 +69,7 @@ export class TouchID {
 		try {
 			const result = await run({ note: this.vaultPath + '/' + path, password }, signal);
 			if (signal.aborted || !isBinding(result)) return false;
+			if (path === vaultBinding && this.vaultState !== 'pending') return false;
 			const { deviceKey, peer, sealed } = result;
 			this.app.saveLocalStorage(storageKey, { ...this.bindings(), [path]: { deviceKey, peer, sealed } });
 			return true;
@@ -62,7 +83,9 @@ export class TouchID {
 			const binding = this.bindings()[path];
 			if (!isBinding(binding)) return '';
 			const result = await run({ note: this.vaultPath + '/' + path, binding }, signal);
-			return !signal.aborted && typeof result === 'string' ? result : '';
+			if (signal.aborted || typeof result !== 'string') return '';
+			const saved = this.bindings()[path];
+			return isBinding(saved) && saved.sealed === binding.sealed ? result : '';
 		} catch {
 			return '';
 		}

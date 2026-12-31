@@ -73,6 +73,10 @@ export class SessionPasswordService{
 		return SessionPasswordService.level;
 	}
 
+	public static get usesVaultCache() {
+		return this.isActive && this.level === this.LevelVault;
+	}
+
 	public static setLevel( level: string ) {
 		//console.debug( 'SessionPasswordService.setLevel', { level, allLevels: this.allLevels } );
 		if ( SessionPasswordService.level == level ){

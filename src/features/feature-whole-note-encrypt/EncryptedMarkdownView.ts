@@ -5,7 +5,7 @@ import PluginPasswordModal from "../../PluginPasswordModal.ts";
 import { ENCRYPTED_FILE_EXTENSIONS } from "../../services/Constants.ts";
 import { getDecryptedMarkdownMetadata } from "../../services/DecryptedMarkdownMetadata.ts";
 import type { AutoLockService } from "../../services/AutoLockService.ts";
-import type { TouchID } from "../../services/TouchID.ts";
+import { type TouchID, vaultBinding } from "../../services/TouchID.ts";
 
 export class EncryptedMarkdownView extends MarkdownView {
 
@@ -173,16 +173,18 @@ export class EncryptedMarkdownView extends MarkdownView {
 				level === SessionPasswordService.LevelKeychain || level === SessionPasswordService.LevelExternalFile
 			);
 			const bound = this.touchID?.has(file.path);
-			const cachedPasswordAndHint = bound || bypassProvider || this.autoLock?.requiresPassword
+			const vaultState = !bound && SessionPasswordService.usesVaultCache ? this.touchID?.vaultState : 'off';
+			const enrolling = vaultState === 'pending' && !!encryptedData.encodedData;
+			const cachedPasswordAndHint = bound || enrolling || bypassProvider || this.autoLock?.requiresPassword
 				? SessionPasswordService.blankPasswordAndHint
 				: await SessionPasswordService.getByFile( file );
 			if (!isCurrentRequest()) return;
 			let passwordAndHint: PasswordAndHint | null = { ...cachedPasswordAndHint, hint: encryptedData.hint };
-			if (bound && this.touchID) {
+			if (this.touchID && (bound || (vaultState === 'bound' && !passwordAndHint.password && encryptedData.encodedData))) {
 				const auth = this.touchRequest = new AbortController();
-				passwordAndHint.password = await this.touchID.unlock(file.path, auth.signal);
+				passwordAndHint.password = await this.touchID.unlock(bound ? file.path : vaultBinding, auth.signal);
 				if (!isCurrentRequest()) return;
-				if (auth.signal.aborted) passwordAndHint.password = '';
+				if (auth.signal.aborted || (!bound && !SessionPasswordService.usesVaultCache)) passwordAndHint.password = '';
 				this.touchRequest = undefined;
 			}
 
@@ -201,7 +203,8 @@ export class EncryptedMarkdownView extends MarkdownView {
 					`Decrypt "${file.basename}"`,
 					false,
 					false,
-					{ password: '', hint: encryptedData.hint }
+					{ password: '', hint: encryptedData.hint },
+					enrolling ? '密码验证成功后，请按指纹为这台 Mac 绑定全库 Touch ID。请保留原密码。' : undefined
 				);
 				passwordAndHint = await this.passwordModal.open2Async();
 				this.passwordModal = undefined;
@@ -223,6 +226,15 @@ export class EncryptedMarkdownView extends MarkdownView {
 			}
 
 			if (passwordAndHint == null) return;
+			if (enrolling && this.enteredPassword && SessionPasswordService.usesVaultCache && this.touchID?.vaultState === 'pending') {
+				const auth = this.touchRequest = new AbortController();
+				const success = await this.touchID.bind(vaultBinding, passwordAndHint.password, auth.signal);
+				if (!isCurrentRequest()) return;
+				this.touchRequest = undefined;
+				if (!auth.signal.aborted) new Notice(success
+					? '全库 Touch ID 已绑定。请保留原密码。'
+					: '指纹绑定未完成。本次已使用密码解锁。');
+			}
 			this.autoLock?.unlocked();
 			if (!isCurrentRequest()) return;
 			this.encryptedData = encryptedData;

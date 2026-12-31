@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { Platform } from 'obsidian';
+import { SessionPasswordService } from '../../src/services/SessionPasswordService.ts';
 import { AutoLockService } from '../../src/services/AutoLockService.ts';
 import type { EncryptedMarkdownView } from '../../src/features/feature-whole-note-encrypt/EncryptedMarkdownView.ts';
 
@@ -93,4 +94,16 @@ it.each([
 	if (event === 'keydown') view.interact(event);
 	else document.dispatchEvent(new Event(event));
 	expect(view.autoLockAndClose).toHaveBeenCalledOnce();
+});
+
+it.each(['manual', 'screen', 'timeout'])('clears shared credentials with only a Diary preview open on %s lock', reason => {
+	service.configure(true, 1);
+	const preview = openNote();
+	SessionPasswordService.putByPath({ password: 'pw', hint: '' }, 'Diary/day.mdenc');
+	expect(SessionPasswordService.getByPath('other.mdenc').password).toBe('pw');
+	if (reason === 'screen') monitor.emit('lock-screen');
+	else if (reason === 'timeout') vi.advanceTimersByTime(60000);
+	else service.lockAll();
+	expect(preview.autoLockAndClose).toHaveBeenCalledOnce();
+	expect(SessionPasswordService.getByPath('other.mdenc').password).toBe('');
 });

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { Platform, type App } from 'obsidian';
-import { TouchID } from '../../src/services/TouchID.ts';
+import { TouchID, vaultBinding } from '../../src/services/TouchID.ts';
 
 vi.mock('obsidian', () => ({
 	Platform: { isDesktop: true, isDesktopApp: true, isMacOS: true },
@@ -60,4 +60,24 @@ it('never persists a cancelled enrollment or invokes Swift off macOS', async () 
 	execFile.mockClear();
 	expect(await service().bind('note.mdenc', 'sample password', new AbortController().signal)).toBe(false);
 	expect(execFile).not.toHaveBeenCalled();
+});
+
+it('keeps vault enrollment local across restarts, separate from note bindings and removable while pending', async () => {
+	const { service } = setup();
+	const signal = new AbortController().signal;
+	expect(service().vaultState).toBe('off');
+	service().setVaultEnabled(true);
+	expect(service().vaultState).toBe('pending');
+	const pending = service().bind(vaultBinding, 'sample password', signal);
+	service().setVaultEnabled(false);
+	expect(await pending).toBe(false);
+	service().setVaultEnabled(true);
+	expect(await service().bind(vaultBinding, 'sample password', signal)).toBe(true);
+	await service().bind('note.mdenc', 'sample password', signal);
+	service().forget('note.mdenc');
+	expect(service().vaultState).toBe('bound');
+	expect(await service().unlock(vaultBinding, signal)).toBe('sample password');
+	service().setVaultEnabled(false);
+	expect(service().vaultState).toBe('off');
+	expect(await service().unlock(vaultBinding, signal)).toBe('');
 });
